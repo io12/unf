@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::Parser as _;
 use deunicode::deunicode;
 use promptly::prompt_default;
 use regex::Regex;
@@ -268,7 +268,7 @@ fn main_opts(opts: Opts) -> Result<()> {
 
 /// Run `unf` with passed program arguments, returning any error
 fn try_main() -> Result<()> {
-    main_opts(Opts::from_args())
+    main_opts(Opts::parse())
 }
 
 /// Run `unf` with passed program arguments, printing any error
