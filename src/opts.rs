@@ -18,7 +18,7 @@ pub enum CaseStyle {
     Pascal,
 }
 
-impl From<CaseStyle> for Case {
+impl From<CaseStyle> for Case<'_> {
     fn from(style: CaseStyle) -> Self {
         match style {
             CaseStyle::Snake => Case::Snake,
