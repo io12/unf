@@ -16,6 +16,7 @@ promptly = "0.3.1"
 deunicode = "1.6.2"
 clap = { version = "4.6.0", features = ["derive"] }
 rsfs = "0.4.1"
+convert_case = "0.11.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"
