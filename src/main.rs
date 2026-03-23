@@ -8,6 +8,7 @@ mod opts;
 use filename_parts::FilenameParts;
 use opts::Flags;
 use opts::Opts;
+use opts::CaseStyle;
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -33,7 +34,7 @@ mod tests {
 
     #[test]
     fn test_unixize_filename_str() {
-        let f = unixize_filename_str;
+        let f = |s| unixize_filename_str(s, CaseStyle::Snake);
         assert_eq!(f("verbatim"), "verbatim");
         assert_eq!(f("__trim____"), "trim");
         assert_eq!(f("__a___b___c__"), "a_b_c");
@@ -52,6 +53,27 @@ mod tests {
         assert_eq!(f("--fake-flag"), "fake-flag");
         assert_eq!(f("Évidemment"), "Evidemment");
         assert_eq!(f("àà_y_ü"), "aa_y_u");
+
+        // Test kebab case
+        let f = |s| unixize_filename_str(s, CaseStyle::Kebab);
+        assert_eq!(f("verbatim"), "verbatim");
+        assert_eq!(f("__trim____"), "trim");
+        assert_eq!(f("__a___b___c__"), "a-b-c");
+        assert_eq!(f("  a   b   c  "), "a-b-c");
+        assert_eq!(f("a_b_c"), "a-b-c");
+        assert_eq!(f("Game (Not Pirated 😉).rar"), "Game-Not-Pirated-wink.rar");
+
+        // Test camel case
+        let f = |s| unixize_filename_str(s, CaseStyle::Camel);
+        assert_eq!(f("hello world"), "helloWorld");
+        assert_eq!(f("Hello World"), "helloWorld");
+        assert_eq!(f("foo_bar_baz"), "fooBarBaz");
+
+        // Test pascal case
+        let f = |s| unixize_filename_str(s, CaseStyle::Pascal);
+        assert_eq!(f("hello world"), "HelloWorld");
+        assert_eq!(f("Hello World"), "HelloWorld");
+        assert_eq!(f("foo_bar_baz"), "FooBarBaz");
     }
 
     #[test]
@@ -95,24 +117,76 @@ mod tests {
 /// Clean up a string representing a filename, replacing
 /// unix-unfriendly characters (like spaces, parentheses, etc.) See the
 /// unit tests for examples.
-fn unixize_filename_str(fname: &str) -> String {
+fn unixize_filename_str(fname: &str, case: CaseStyle) -> String {
     lazy_static! {
         static ref RE_INVAL_CHR: Regex = Regex::new("[^a-zA-Z0-9._-]").unwrap();
-        static ref RE_UND_DUP: Regex = Regex::new("_+").unwrap();
-        static ref RE_UND_DOT: Regex = Regex::new("_+\\.").unwrap();
+        static ref RE_SEP_DUP: Regex = Regex::new("[_-]+").unwrap();
+        static ref RE_SEP_DOT: Regex = Regex::new("[_-]+\\.").unwrap();
+        static ref RE_WORD_BOUNDARY: Regex = Regex::new("[_\\-\\s]+").unwrap();
     }
 
     // Replace all UNICODE characters with their ASCII counterparts
     let s = deunicode(fname);
-    // Replace all remaining invalid characters with underscores
-    let s = RE_INVAL_CHR.replace_all(&s, "_");
-    // Remove duplicate underscores
-    let s = RE_UND_DUP.replace_all(&s, "_");
-    // Remove underscores before dot ('.')
-    let s = RE_UND_DOT.replace_all(&s, ".");
-    // Remove leading and trailing underscores and hyphens
-    let s = s.trim_matches(|c| c == '_' || c == '-');
-    s.to_string()
+
+    // Split filename into stem and extension for camel/pascal case handling
+    let (stem, ext) = match s.rfind('.') {
+        Some(idx) if idx > 0 => (&s[..idx], Some(&s[idx..])),
+        _ => (s.as_str(), None),
+    };
+
+    let processed_stem = match case {
+        CaseStyle::Snake => {
+            // Replace all remaining invalid characters with underscores
+            let s = RE_INVAL_CHR.replace_all(stem, "_");
+            // Remove duplicate separators
+            let s = RE_SEP_DUP.replace_all(&s, "_");
+            // Remove leading and trailing underscores and hyphens
+            s.trim_matches(|c| c == '_' || c == '-').to_string()
+        }
+        CaseStyle::Kebab => {
+            // Replace all remaining invalid characters with hyphens
+            let s = RE_INVAL_CHR.replace_all(stem, "-");
+            // Also replace underscores with hyphens
+            let s = s.replace('_', "-");
+            // Remove duplicate separators
+            let s = RE_SEP_DUP.replace_all(&s, "-");
+            // Remove leading and trailing underscores and hyphens
+            s.trim_matches(|c| c == '_' || c == '-').to_string()
+        }
+        CaseStyle::Camel | CaseStyle::Pascal => {
+            // Replace invalid characters with spaces for word splitting
+            let s = RE_INVAL_CHR.replace_all(stem, " ");
+            // Split into words
+            let words: Vec<&str> = RE_WORD_BOUNDARY.split(&s)
+                .filter(|w| !w.is_empty())
+                .collect();
+
+            let mut result = String::new();
+            for (i, word) in words.iter().enumerate() {
+                if i == 0 && case == CaseStyle::Camel {
+                    // First word lowercase for camelCase
+                    result.push_str(&word.to_lowercase());
+                } else {
+                    // Capitalize first letter, lowercase rest
+                    let mut chars = word.chars();
+                    if let Some(first) = chars.next() {
+                        result.push_str(&first.to_uppercase().to_string());
+                        result.push_str(&chars.as_str().to_lowercase());
+                    }
+                }
+            }
+            result
+        }
+    };
+
+    // Reattach extension
+    match ext {
+        Some(e) => {
+            let clean_ext = e.trim_matches(|c| c == '_' || c == '-');
+            format!("{}{}", processed_stem, clean_ext)
+        }
+        None => processed_stem,
+    }
 }
 
 fn read_children_names<FS: GenFS>(fs: &FS, cwd: &Path, dir: &Path) -> Result<BTreeSet<OsString>> {
@@ -143,7 +217,7 @@ fn unixize_path<FS: GenFS>(fs: &FS, cwd: &Path, path: &Path, flags: Flags) -> Re
         // unixize children
         None => return unixize_children(fs, cwd, path, flags),
     };
-    let new_basename = unixize_filename_str(basename);
+    let new_basename = unixize_filename_str(basename, flags.case);
 
     let stat = fs.metadata(cwd.join(path))?;
     let is_dir = stat.is_dir();
@@ -193,7 +267,9 @@ fn unixize_path<FS: GenFS>(fs: &FS, cwd: &Path, path: &Path, flags: Flags) -> Re
         println!("{}", msg);
     }
 
-    fs.rename(cwd.join(path), cwd.join(new_path))?;
+    if !flags.dry_run {
+        fs.rename(cwd.join(path), cwd.join(new_path))?;
+    }
     Ok(())
 }
 

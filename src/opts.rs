@@ -2,6 +2,20 @@
 
 use std::path::PathBuf;
 
+/// Case style for filenames
+#[derive(clap::ValueEnum, Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub enum CaseStyle {
+    /// snake_case (default)
+    #[default]
+    Snake,
+    /// kebab-case
+    Kebab,
+    /// camelCase
+    Camel,
+    /// PascalCase
+    Pascal,
+}
+
 /// Parsed command-line arguments
 #[derive(clap::Parser, Debug)]
 #[command(about)]
@@ -31,4 +45,8 @@ pub struct Flags {
     /// Do not actually rename files. Only print the renames that would happen.
     #[arg(long, short, conflicts_with = "force")]
     pub dry_run: bool,
+
+    /// Case style for filenames (snake, kebab, camel, pascal)
+    #[arg(long, short, value_enum, default_value_t = CaseStyle::Snake)]
+    pub case: CaseStyle,
 }
