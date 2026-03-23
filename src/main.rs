@@ -15,7 +15,8 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::Parser as _;
+use convert_case::{Case, Casing};
 use deunicode::deunicode;
 use promptly::prompt_default;
 use regex::Regex;
@@ -33,7 +34,7 @@ mod tests {
 
     #[test]
     fn test_unixize_filename_str() {
-        let f = unixize_filename_str;
+        let f = |s| unixize_filename_str(s, Case::Snake);
         assert_eq!(f("verbatim"), "verbatim");
         assert_eq!(f("__trim____"), "trim");
         assert_eq!(f("__a___b___c__"), "a_b_c");
@@ -52,6 +53,27 @@ mod tests {
         assert_eq!(f("--fake-flag"), "fake-flag");
         assert_eq!(f("Évidemment"), "Evidemment");
         assert_eq!(f("àà_y_ü"), "aa_y_u");
+
+        // Test kebab case
+        let f = |s| unixize_filename_str(s, Case::Kebab);
+        assert_eq!(f("verbatim"), "verbatim");
+        assert_eq!(f("__trim____"), "trim");
+        assert_eq!(f("__a___b___c__"), "a-b-c");
+        assert_eq!(f("  a   b   c  "), "a-b-c");
+        assert_eq!(f("a_b_c"), "a-b-c");
+        assert_eq!(f("Game (Not Pirated 😉).rar"), "Game-Not-Pirated-wink.rar");
+
+        // Test camel case
+        let f = |s| unixize_filename_str(s, Case::Camel);
+        assert_eq!(f("hello world"), "helloWorld");
+        assert_eq!(f("Hello World"), "helloWorld");
+        assert_eq!(f("foo_bar_baz"), "fooBarBaz");
+
+        // Test pascal case
+        let f = |s| unixize_filename_str(s, Case::Pascal);
+        assert_eq!(f("hello world"), "HelloWorld");
+        assert_eq!(f("Hello World"), "HelloWorld");
+        assert_eq!(f("foo_bar_baz"), "FooBarBaz");
     }
 
     #[test]
@@ -95,24 +117,39 @@ mod tests {
 /// Clean up a string representing a filename, replacing
 /// unix-unfriendly characters (like spaces, parentheses, etc.) See the
 /// unit tests for examples.
-fn unixize_filename_str(fname: &str) -> String {
+fn unixize_filename_str(fname: &str, case: Case) -> String {
     lazy_static! {
         static ref RE_INVAL_CHR: Regex = Regex::new("[^a-zA-Z0-9._-]").unwrap();
-        static ref RE_UND_DUP: Regex = Regex::new("_+").unwrap();
-        static ref RE_UND_DOT: Regex = Regex::new("_+\\.").unwrap();
+        static ref RE_SEP_DUP: Regex = Regex::new("[_-]+").unwrap();
     }
 
     // Replace all UNICODE characters with their ASCII counterparts
     let s = deunicode(fname);
-    // Replace all remaining invalid characters with underscores
-    let s = RE_INVAL_CHR.replace_all(&s, "_");
-    // Remove duplicate underscores
-    let s = RE_UND_DUP.replace_all(&s, "_");
-    // Remove underscores before dot ('.')
-    let s = RE_UND_DOT.replace_all(&s, ".");
+
+    // Split filename into stem and extension
+    let (stem, ext) = match s.rfind('.') {
+        Some(idx) if idx > 0 => (&s[..idx], Some(&s[idx..])),
+        _ => (s.as_str(), None),
+    };
+
+    // Replace invalid characters with underscores for word boundary detection
+    let s = RE_INVAL_CHR.replace_all(stem, "_");
+    // Remove duplicate separators
+    let s = RE_SEP_DUP.replace_all(&s, "_");
     // Remove leading and trailing underscores and hyphens
     let s = s.trim_matches(|c| c == '_' || c == '-');
-    s.to_string()
+
+    // Apply the case conversion
+    let processed_stem = s.to_case(case);
+
+    // Reattach extension
+    match ext {
+        Some(e) => {
+            let clean_ext = e.trim_matches(|c| c == '_' || c == '-');
+            format!("{}{}", processed_stem, clean_ext)
+        }
+        None => processed_stem,
+    }
 }
 
 fn read_children_names<FS: GenFS>(fs: &FS, cwd: &Path, dir: &Path) -> Result<BTreeSet<OsString>> {
@@ -124,7 +161,7 @@ fn read_children_names<FS: GenFS>(fs: &FS, cwd: &Path, dir: &Path) -> Result<BTr
 }
 
 /// Like `unixize_path()`, but only operate on children of `dir`
-fn unixize_children<FS: GenFS>(fs: &FS, cwd: &Path, dir: &Path, flags: Flags) -> Result<()> {
+fn unixize_children<FS: GenFS>(fs: &FS, cwd: &Path, dir: &Path, flags: &Flags) -> Result<()> {
     for file_name in read_children_names(fs, cwd, dir)? {
         let path = dir.join(file_name);
         unixize_path(fs, cwd, &path, flags)?;
@@ -134,7 +171,7 @@ fn unixize_children<FS: GenFS>(fs: &FS, cwd: &Path, dir: &Path, flags: Flags) ->
 
 /// Unixize the filename(s) specified by a path, according to the
 /// supplied arguments
-fn unixize_path<FS: GenFS>(fs: &FS, cwd: &Path, path: &Path, flags: Flags) -> Result<()> {
+fn unixize_path<FS: GenFS>(fs: &FS, cwd: &Path, path: &Path, flags: &Flags) -> Result<()> {
     let parent = path.parent().unwrap_or(cwd);
     let basename = &path.file_name().map(OsStr::to_string_lossy);
     let basename = match basename {
@@ -143,7 +180,7 @@ fn unixize_path<FS: GenFS>(fs: &FS, cwd: &Path, path: &Path, flags: Flags) -> Re
         // unixize children
         None => return unixize_children(fs, cwd, path, flags),
     };
-    let new_basename = unixize_filename_str(basename);
+    let new_basename = unixize_filename_str(basename, flags.case.into());
 
     let stat = fs.metadata(cwd.join(path))?;
     let is_dir = stat.is_dir();
@@ -193,7 +230,9 @@ fn unixize_path<FS: GenFS>(fs: &FS, cwd: &Path, path: &Path, flags: Flags) -> Re
         println!("{}", msg);
     }
 
-    fs.rename(cwd.join(path), cwd.join(new_path))?;
+    if !flags.dry_run {
+        fs.rename(cwd.join(path), cwd.join(new_path))?;
+    }
     Ok(())
 }
 
@@ -243,7 +282,7 @@ where
     fs.metadata(cwd.join(path)).is_ok()
 }
 
-fn unixize_paths<FS: GenFS>(fs: &FS, cwd: &Path, paths: &[PathBuf], flags: Flags) -> Result<()> {
+fn unixize_paths<FS: GenFS>(fs: &FS, cwd: &Path, paths: &[PathBuf], flags: &Flags) -> Result<()> {
     for path in paths {
         unixize_path(fs, cwd, path, flags)?;
     }
@@ -259,16 +298,16 @@ fn main_opts(opts: Opts) -> Result<()> {
         // and use that instead of the real filesystem. This is required for the
         // collision handling to work.
         let fs = mem_fs::load(&opts.paths)?;
-        unixize_paths(&fs, &cwd, &opts.paths, opts.flags)
+        unixize_paths(&fs, &cwd, &opts.paths, &opts.flags)
     } else {
         let fs = rsfs::disk::FS;
-        unixize_paths(&fs, &cwd, &opts.paths, opts.flags)
+        unixize_paths(&fs, &cwd, &opts.paths, &opts.flags)
     }
 }
 
 /// Run `unf` with passed program arguments, returning any error
 fn try_main() -> Result<()> {
-    main_opts(Opts::from_args())
+    main_opts(Opts::parse())
 }
 
 /// Run `unf` with passed program arguments, printing any error
