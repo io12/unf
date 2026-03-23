@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use convert_case::Case;
+
 /// Case style for filenames
 #[derive(clap::ValueEnum, Debug, Copy, Clone, Default, PartialEq, Eq)]
 pub enum CaseStyle {
@@ -14,6 +16,17 @@ pub enum CaseStyle {
     Camel,
     /// PascalCase
     Pascal,
+}
+
+impl From<CaseStyle> for Case {
+    fn from(style: CaseStyle) -> Self {
+        match style {
+            CaseStyle::Snake => Case::Snake,
+            CaseStyle::Kebab => Case::Kebab,
+            CaseStyle::Camel => Case::Camel,
+            CaseStyle::Pascal => Case::Pascal,
+        }
+    }
 }
 
 /// Parsed command-line arguments
